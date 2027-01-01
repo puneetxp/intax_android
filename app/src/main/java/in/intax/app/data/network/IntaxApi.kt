@@ -1,5 +1,6 @@
 package `in`.intax.app.data.network
 
+import android.util.Log
 import `in`.intax.app.core.Formatters
 import `in`.intax.app.data.model.*
 import `in`.intax.app.data.prefs.AppPreferences
@@ -24,6 +25,9 @@ interface IntaxApi {
     fun baseUrl(): String
     fun setBaseUrl(url: String)
     fun clearSessionCookies()
+    suspend fun testConnection(targetUrl: String? = null): String {
+        return "Connected"
+    }
 
     // Auth
     suspend fun checkSession(): LoginUser?
@@ -34,7 +38,7 @@ interface IntaxApi {
 
     // Books & Business Types
     suspend fun businessTypes(): List<BusinessType>
-    suspend fun books(): List<Book>
+    suspend fun books(notifyUnauthorized: Boolean = true): List<Book>
     suspend fun createBook(request: CreateBookRequest): Book
     suspend fun updateBook(id: Int, request: UpdateBookRequest): Book
     suspend fun deleteBook(id: Int): Boolean
@@ -109,6 +113,9 @@ class OkHttpIntaxApi(
             encodeDefaults = false
         }
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val TAG = "IntaxApi"
+        const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 IntaxApp/1.0"
     }
 
     private val client = OkHttpClient.Builder()
@@ -133,6 +140,36 @@ class OkHttpIntaxApi(
         cookieJar.clear()
     }
 
+    override suspend fun testConnection(targetUrl: String?): String = withContext(Dispatchers.IO) {
+        val base = Formatters.normaliseBaseUrl(targetUrl ?: prefs.baseUrl)
+        val req = Request.Builder()
+            .url("$base/api/login")
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        val resp = try {
+            client.newCall(req).execute()
+        } catch (e: IOException) {
+            throw IntaxApiException("Cannot reach $base (${e.message ?: "network error"})", 0)
+        }
+        resp.use {
+            val text = it.body?.string().orEmpty()
+            if (isHtmlBody(text)) {
+                throw IntaxApiException("Server $base returned an HTML page (HTTP ${it.code}). Check the URL.", it.code)
+            }
+            when (it.code) {
+                200, 401, 403 -> "Reachable: $base (HTTP ${it.code})"
+                else -> throw IntaxApiException("Unexpected response from $base (HTTP ${it.code})", it.code)
+            }
+        }
+    }
+
+    private fun isHtmlBody(text: String): Boolean {
+        val head = text.trimStart().take(64).lowercase()
+        return head.startsWith("<!doctype html") || head.startsWith("<html")
+    }
+
     private suspend fun executeRaw(
         method: String,
         path: String,
@@ -149,12 +186,14 @@ class OkHttpIntaxApi(
         val req = Request.Builder()
             .url(fullUrl)
             .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
             .method(method, body)
             .build()
 
         val resp = try {
             client.newCall(req).execute()
         } catch (e: IOException) {
+            Log.w(TAG, "$method $path network error: ${e.javaClass.simpleName}: ${e.message}")
             throw IntaxApiException(
                 "Cannot reach ${prefs.baseUrl}. Check your internet connection.",
                 0
@@ -164,9 +203,11 @@ class OkHttpIntaxApi(
         resp.use {
             val text = it.body?.string().orEmpty()
             if (it.code == 401 && notifyUnauthorized) {
+                Log.w(TAG, "$method $path -> 401 (session expired)")
                 onUnauthorized()
             }
             if (!it.isSuccessful) {
+                Log.w(TAG, "$method $path -> HTTP ${it.code}")
                 throw IntaxApiException(extractErrorMessage(text, it.code), it.code)
             }
             text
@@ -175,6 +216,9 @@ class OkHttpIntaxApi(
 
     private fun extractErrorMessage(text: String, statusCode: Int): String {
         if (text.isBlank()) return "Request failed ($statusCode)"
+        if (isHtmlBody(text)) {
+            return "Server ${prefs.baseUrl} returned an HTML error page (HTTP $statusCode)"
+        }
         return try {
             val elem = jsonCodec.parseToJsonElement(text)
             when (elem) {
@@ -218,9 +262,13 @@ class OkHttpIntaxApi(
     }
 
     private fun <T> decode(text: String, serializer: KSerializer<T>): T {
+        if (isHtmlBody(text)) {
+            throw IntaxApiException("Server ${prefs.baseUrl} returned an HTML page instead of JSON.")
+        }
         return try {
             jsonCodec.decodeFromString(serializer, text)
         } catch (e: Exception) {
+            Log.w(TAG, "Decode error: ${e.message}")
             throw IntaxApiException("Unexpected server response: ${e.message}")
         }
     }
@@ -291,8 +339,8 @@ class OkHttpIntaxApi(
     override suspend fun businessTypes(): List<BusinessType> =
         get("/api/islogin/business_type", ListSerializer(BusinessType.serializer()))
 
-    override suspend fun books(): List<Book> =
-        get("/api/islogin/book", ListSerializer(Book.serializer()))
+    override suspend fun books(notifyUnauthorized: Boolean): List<Book> =
+        get("/api/islogin/book", ListSerializer(Book.serializer()), notifyUnauthorized = notifyUnauthorized)
 
     override suspend fun createBook(request: CreateBookRequest): Book =
         send(

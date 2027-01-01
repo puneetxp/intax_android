@@ -53,12 +53,6 @@ android {
     }
 }
 
-configurations.all {
-    resolutionStrategy {
-        force("com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava")
-    }
-}
-
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.10.1")

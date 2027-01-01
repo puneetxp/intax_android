@@ -38,6 +38,7 @@ fun AuthScreen(
     if (showServerDialog) {
         ServerUrlDialog(
             currentUrl = currentServer,
+            onTestConnection = { url -> repository.api.testConnection(url) },
             onSave = { url ->
                 repository.api.setBaseUrl(url)
                 currentServer = repository.api.baseUrl()
@@ -52,6 +53,7 @@ fun AuthScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -352,10 +354,15 @@ private fun RegisterForm(repository: IntaxRepository) {
 @Composable
 fun ServerUrlDialog(
     currentUrl: String,
+    onTestConnection: (suspend (String) -> String)? = null,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf(currentUrl) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<String?>(null) }
+    var testIsError by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -369,19 +376,61 @@ fun ServerUrlDialog(
                 )
                 OutlinedTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = {
+                        url = it
+                        testResult = null
+                    },
                     label = { Text("Base URL") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AssistChip(
-                        onClick = { url = "https://intax.in" },
+                        onClick = { url = "https://intax.in"; testResult = null },
                         label = { Text("intax.in") }
                     )
                     AssistChip(
-                        onClick = { url = "http://10.0.2.2:8000" },
-                        label = { Text("Emulator") }
+                        onClick = { url = "http://10.0.2.2:9000"; testResult = null },
+                        label = { Text("Emulator :9000") }
+                    )
+                }
+                if (onTestConnection != null) {
+                    OutlinedButton(
+                        enabled = !testing,
+                        onClick = {
+                            testing = true
+                            testResult = null
+                            testIsError = false
+                            scope.launch {
+                                try {
+                                    testResult = onTestConnection(url)
+                                    testIsError = false
+                                } catch (e: Exception) {
+                                    testResult = e.message ?: "Connection failed"
+                                    testIsError = true
+                                } finally {
+                                    testing = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (testing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Testing…")
+                        } else {
+                            Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Test connection")
+                        }
+                    }
+                }
+                testResult?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (testIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                     )
                 }
             }

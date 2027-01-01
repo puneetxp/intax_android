@@ -125,6 +125,7 @@ fun ProfileScreen(
     if (showServerDialog) {
         ServerUrlDialog(
             currentUrl = serverUrl,
+            onTestConnection = { url -> repository.api.testConnection(url) },
             onSave = { url ->
                 repository.api.setBaseUrl(url)
                 serverUrl = repository.api.baseUrl()
@@ -151,6 +152,7 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

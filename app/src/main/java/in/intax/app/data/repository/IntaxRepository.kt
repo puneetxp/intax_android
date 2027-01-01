@@ -2,6 +2,7 @@ package `in`.intax.app.data.repository
 
 import `in`.intax.app.data.model.*
 import `in`.intax.app.data.network.IntaxApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,7 +13,8 @@ sealed interface SessionState {
     data class SignedIn(
         val user: LoginUser,
         val books: List<Book>,
-        val activeBook: Book?
+        val activeBook: Book?,
+        val booksError: String? = null
     ) : SessionState
 }
 
@@ -102,6 +104,8 @@ class IntaxRepository(
     suspend fun logout() {
         try {
             api.logout()
+        } catch (_: Exception) {
+            // Clear local session even if server logout fails
         } finally {
             clearSessionPrefs()
             _products.value = emptyList()
@@ -119,7 +123,7 @@ class IntaxRepository(
         val desiredId = preferBookId ?: getSavedBookId() ?: current.activeBook?.id
         val active = books.firstOrNull { it.id == desiredId } ?: books.firstOrNull()
         saveActiveBookId(active?.id)
-        _session.value = current.copy(books = books, activeBook = active)
+        _session.value = current.copy(books = books, activeBook = active, booksError = null)
     }
 
     fun selectBook(bookId: Int) {
@@ -195,16 +199,33 @@ class IntaxRepository(
         return loaded
     }
 
+    /**
+     * Immediately after login/register, Deno KV writes in the_deno's Session.reactiveSession()
+     * may still be in flight for a moment. Retry loading books briefly before surfacing an error.
+     */
     private suspend fun hydrateSignedIn(user: LoginUser) {
-        val books = try {
-            api.books()
-        } catch (_: Exception) {
-            emptyList()
+        val retryDelays = listOf(0L, 200L, 400L, 700L)
+        var books: List<Book> = emptyList()
+        var lastError: String? = null
+        for (waitMs in retryDelays) {
+            if (waitMs > 0L) delay(waitMs)
+            try {
+                books = api.books(notifyUnauthorized = false)
+                lastError = null
+                break
+            } catch (e: Exception) {
+                lastError = e.message ?: "Failed to load books"
+            }
         }
         val savedId = getSavedBookId()
         val active = books.firstOrNull { it.id == savedId } ?: books.firstOrNull()
         saveActiveBookId(active?.id)
-        _session.value = SessionState.SignedIn(user = user, books = books, activeBook = active)
+        _session.value = SessionState.SignedIn(
+            user = user,
+            books = books,
+            activeBook = active,
+            booksError = if (books.isEmpty()) lastError else null
+        )
         ensureBusinessTypesLoaded()
     }
 }

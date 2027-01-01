@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,11 +28,13 @@ fun BooksScreen(
     repository: IntaxRepository,
     books: List<Book>,
     activeBook: Book?,
+    initialError: String? = null,
+    showBack: Boolean = true,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val businessTypes by repository.businessTypes.collectAsState()
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember(initialError) { mutableStateOf(initialError) }
     var showCreate by remember { mutableStateOf(false) }
     var editingBook by remember { mutableStateOf<Book?>(null) }
     var refreshing by remember { mutableStateOf(false) }
@@ -92,19 +95,27 @@ fun BooksScreen(
             TopAppBar(
                 title = { Text("Books") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    if (showBack) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
                     }
                 },
                 actions = {
                     IconButton(onClick = {
                         scope.launch {
                             refreshing = true
+                            error = null
                             runCatching { repository.refreshBooks() }.onFailure { error = it.message }
                             refreshing = false
                         }
                     }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                    }
+                    if (!showBack) {
+                        IconButton(onClick = { scope.launch { repository.logout() } }) {
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "Sign out")
+                        }
                     }
                 }
             )

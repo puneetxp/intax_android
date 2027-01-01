@@ -1,114 +1,130 @@
 package `in`.intax.app.data.network
 
-import `in`.intax.app.data.prefs.AppPreferences
+import `in`.intax.app.data.prefs.CookieStorage
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Simple persistent CookieJar backed by SharedPreferences so INTAX's PHPSESSID
- * session cookie survives app restarts.
+ * Persistent RFC-6265 CookieJar backed by [CookieStorage] so INTAX's PHPSESSID
+ * cookie survives app restarts and matches hostOnly / domain cookies reliably.
  */
-class PersistentCookieJar(private val prefs: AppPreferences) : CookieJar {
+class PersistentCookieJar(private val storage: CookieStorage) : CookieJar {
 
-    private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+    private val cookies = mutableListOf<Cookie>()
 
     init {
-        loadFromPrefs()
+        loadFromStorage()
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (cookies.isEmpty()) return
-        val host = url.host
-        val existing = store.getOrPut(host) { mutableListOf() }
-        synchronized(existing) {
+        val now = System.currentTimeMillis()
+        synchronized(this.cookies) {
             for (cookie in cookies) {
-                existing.removeAll { it.name == cookie.name && it.path == cookie.path }
-                if (cookie.expiresAt > System.currentTimeMillis() || !cookie.persistent) {
-                    if (cookie.value.isNotEmpty()) {
-                        existing.add(cookie)
-                    }
+                this.cookies.removeAll {
+                    it.name == cookie.name &&
+                        it.domain.equals(cookie.domain, ignoreCase = true) &&
+                        it.path == cookie.path
+                }
+                val expired = cookie.persistent && cookie.expiresAt <= now
+                if (!expired && cookie.value.isNotEmpty()) {
+                    this.cookies.add(cookie)
                 }
             }
+            persistToStorageLocked()
         }
-        persistToPrefs()
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
-        val host = url.host
-        val list = store[host] ?: return emptyList()
-        val valid = mutableListOf<Cookie>()
-        synchronized(list) {
-            val iterator = list.iterator()
+        synchronized(cookies) {
+            var removed = false
+            val iterator = cookies.iterator()
             while (iterator.hasNext()) {
-                val cookie = iterator.next()
-                if (cookie.persistent && cookie.expiresAt <= now) {
+                val c = iterator.next()
+                if (c.persistent && c.expiresAt <= now) {
                     iterator.remove()
-                } else if (cookie.matches(url)) {
-                    valid.add(cookie)
+                    removed = true
                 }
             }
+            if (removed) persistToStorageLocked()
+            return cookies.filter { it.matches(url) }
         }
-        return valid
     }
 
     fun clear() {
-        store.clear()
-        prefs.clearCookies()
-    }
-
-    private fun persistToPrefs() {
-        val sb = StringBuilder()
-        store.forEach { (host, cookies) ->
-            synchronized(cookies) {
-                for (cookie in cookies) {
-                    if (sb.isNotEmpty()) sb.append('\n')
-                    sb.append(host)
-                        .append('\t').append(cookie.name)
-                        .append('\t').append(cookie.value)
-                        .append('\t').append(cookie.path)
-                        .append('\t').append(cookie.domain)
-                        .append('\t').append(if (cookie.secure) "1" else "0")
-                        .append('\t').append(if (cookie.httpOnly) "1" else "0")
-                        .append('\t').append(cookie.expiresAt)
-                }
-            }
+        synchronized(cookies) {
+            cookies.clear()
+            storage.clearCookies()
         }
-        prefs.saveRawCookies(sb.toString())
     }
 
-    private fun loadFromPrefs() {
-        val raw = prefs.getRawCookies()
+    private fun persistToStorageLocked() {
+        val sb = StringBuilder()
+        for (cookie in cookies) {
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(cookie.name)
+                .append('\t').append(cookie.value)
+                .append('\t').append(cookie.path)
+                .append('\t').append(cookie.domain)
+                .append('\t').append(if (cookie.secure) "1" else "0")
+                .append('\t').append(if (cookie.httpOnly) "1" else "0")
+                .append('\t').append(if (cookie.hostOnly) "1" else "0")
+                .append('\t').append(cookie.expiresAt)
+        }
+        storage.saveRawCookies(sb.toString())
+    }
+
+    private fun loadFromStorage() {
+        val raw = storage.getRawCookies()
         if (raw.isBlank()) return
         val now = System.currentTimeMillis()
-        for (line in raw.lineSequence()) {
-            val parts = line.split('\t')
-            if (parts.size < 8) continue
-            val host = parts[0]
-            val name = parts[1]
-            val value = parts[2]
-            val path = parts[3]
-            val domain = parts[4]
-            val secure = parts[5] == "1"
-            val httpOnly = parts[6] == "1"
-            val expiresAt = parts[7].toLongOrNull() ?: continue
-            if (expiresAt <= now) continue
+        synchronized(cookies) {
+            for (line in raw.lineSequence()) {
+                val parts = line.split('\t')
+                val parsed = when (parts.size) {
+                    8 -> {
+                        val name = parts[0]
+                        val value = parts[1]
+                        val path = parts[2]
+                        val domain = parts[3]
+                        val secure = parts[4] == "1"
+                        val httpOnly = parts[5] == "1"
+                        val hostOnly = parts[6] == "1"
+                        val expiresAt = parts[7].toLongOrNull() ?: continue
+                        if (expiresAt <= now) continue
+                        buildCookie(name, value, path, domain, secure, httpOnly, hostOnly, expiresAt)
+                    }
+                    else -> continue
+                } ?: continue
+                cookies.add(parsed)
+            }
+        }
+    }
+
+    private fun buildCookie(
+        name: String,
+        value: String,
+        path: String,
+        domain: String,
+        secure: Boolean,
+        httpOnly: Boolean,
+        hostOnly: Boolean,
+        expiresAt: Long
+    ): Cookie? {
+        return try {
             val builder = Cookie.Builder()
                 .name(name)
                 .value(value)
                 .path(path)
-                .domain(domain)
                 .expiresAt(expiresAt)
+            if (hostOnly) builder.hostOnlyDomain(domain) else builder.domain(domain)
             if (secure) builder.secure()
             if (httpOnly) builder.httpOnly()
-            val cookie = try {
-                builder.build()
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            store.getOrPut(host) { mutableListOf() }.add(cookie)
+            builder.build()
+        } catch (_: Exception) {
+            null
         }
     }
 }

@@ -4,7 +4,13 @@ import android.content.Context
 import `in`.intax.app.BuildConfig
 import `in`.intax.app.core.Formatters
 
-class AppPreferences(context: Context) {
+interface CookieStorage {
+    fun getRawCookies(): String
+    fun saveRawCookies(serialized: String)
+    fun clearCookies()
+}
+
+class AppPreferences(context: Context) : CookieStorage {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     var baseUrl: String
@@ -29,13 +35,13 @@ class AppPreferences(context: Context) {
             }
         }
 
-    fun getRawCookies(): String = prefs.getString(KEY_COOKIES, "") ?: ""
+    override fun getRawCookies(): String = prefs.getString(KEY_COOKIES, "") ?: ""
 
-    fun saveRawCookies(serialized: String) {
+    override fun saveRawCookies(serialized: String) {
         prefs.edit().putString(KEY_COOKIES, serialized).apply()
     }
 
-    fun clearCookies() {
+    override fun clearCookies() {
         prefs.edit().remove(KEY_COOKIES).apply()
     }
 

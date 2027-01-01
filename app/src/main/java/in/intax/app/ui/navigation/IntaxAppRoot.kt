@@ -41,6 +41,8 @@ fun IntaxAppRoot(repository: IntaxRepository) {
                     repository = repository,
                     books = state.books,
                     activeBook = null,
+                    initialError = state.booksError,
+                    showBack = false,
                     onBack = {}
                 )
             } else if (activeBook.businessType.isBlank()) {

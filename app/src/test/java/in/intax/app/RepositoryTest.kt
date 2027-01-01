@@ -16,6 +16,8 @@ private class FakeIntaxApi : IntaxApi {
         Book(id = 2, name = "Branch 2", businessType = "service")
     )
     var loggedOut = false
+    var booksFailuresRemaining = 0
+    var booksCallCount = 0
 
     override fun baseUrl() = "https://intax.in"
     override fun setBaseUrl(url: String) {}
@@ -33,7 +35,14 @@ private class FakeIntaxApi : IntaxApi {
     }
     override suspend fun updateProfile(request: ProfileUpdateRequest) {}
     override suspend fun businessTypes() = listOf(BusinessType(slug = "retail", name = "Retail Shop"))
-    override suspend fun books() = savedBooks.toList()
+    override suspend fun books(notifyUnauthorized: Boolean): List<Book> {
+        booksCallCount++
+        if (booksFailuresRemaining > 0) {
+            booksFailuresRemaining--
+            throw RuntimeException("Session KV not ready")
+        }
+        return savedBooks.toList()
+    }
     override suspend fun createBook(request: CreateBookRequest) =
         Book(id = 3, name = request.name, businessType = request.businessType).also { savedBooks.add(it) }
     override suspend fun updateBook(id: Int, request: UpdateBookRequest) =
@@ -138,5 +147,22 @@ class RepositoryTest {
         assertTrue(cleared)
         assertEquals(SessionState.SignedOut, repo.session.value)
         assertTrue(repo.authMessage.value?.contains("expired", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun loginRetriesBooksDuringTransientKvRace() = runTest {
+        val api = FakeIntaxApi().apply { booksFailuresRemaining = 2 }
+        val repo = IntaxRepository(
+            api = api,
+            getSavedBookId = { null },
+            saveActiveBookId = {},
+            clearSessionPrefs = {}
+        )
+
+        repo.login("shop@intax.in", "secret123")
+        val signedIn = repo.session.value as SessionState.SignedIn
+        assertEquals(3, api.booksCallCount)
+        assertEquals(2, signedIn.books.size)
+        assertEquals(null, signedIn.booksError)
     }
 }
